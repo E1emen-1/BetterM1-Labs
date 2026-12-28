@@ -18,8 +18,7 @@ jobs:
       - run: python -B tools/test_lab2d_storage.py
 
   arm-model:
-    # Lab2-D needs unpublished SDK storage/ELF code and a matching Firmware ELF.
-    # Keep this job on the published SDK pin; see docs/REGRESSION.md.
+    # Full image regression additionally needs a matching Firmware ELF.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
