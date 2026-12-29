@@ -334,6 +334,14 @@ static int storage(uint32_t *r)
 static void post_report(uint32_t *unused)
 {
     (void)unused;
+#ifdef USB_GATE_REPORT
+    if (*(volatile const uint32_t *)0xc146184cu != 0u) return;
+#endif
+#ifdef HOSTED_DIAG
+    if (R(0xc14010d0u)!=1 || !R(0xc1594c4cu) || R(0xc1594c48u) ||
+        B(0xc1594cb5u)!=1 || B(0xc1594ca3u) || ID!=A->report[6] || CAP!=A->report[5] ||
+        R(0xc1513908u) || R(0xc14098a0u) || R(0xc1574808u) || R(0xc15747d4u)) return;
+#endif
     (void)SAVE(REPORT,A->report,512);
 }
 static void task(void)

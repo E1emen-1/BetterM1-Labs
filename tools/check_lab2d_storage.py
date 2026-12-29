@@ -127,6 +127,11 @@ def run(body, symbols, case='normal', *, read_sector=None, capacity=SECTORS, fat
         value = 0
         if address==0x26c8c:
             assert not locked and not dispatch and args[2]==4 and not logs
+            if hasattr(m,'post_override'):
+                rc=m.post_override(*args)
+                if rc is not None:
+                    m.r[0],m.pc=rc,lr
+                    return
             returns.append(lr)
             m.r[0],m.r[14],m.pc=args[1],TRAMPOLINE,args[0]
             return

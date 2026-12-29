@@ -134,7 +134,7 @@ def simulate(pair, out, body, symbols, test, meta):
         pair.run = original
 
 
-def build(pair, root, profile, *, package=None, guest=None, extra=(), verify=simulate):
+def build(pair, root, profile, *, package=None, guest=None, extra=(), host_extra=(), verify=simulate):
     lab, sdk, yl = pair.lab, pair.SDK, pair.YL
     tag = secrets.randbits(32) or 1
     kind = PROFILES[profile][1] if guest is None else None
@@ -162,7 +162,7 @@ def build(pair, root, profile, *, package=None, guest=None, extra=(), verify=sim
               f'-DD_ELF_CRC={zlib.crc32(test)}u', f'-DD_EXPECTED={pair.PROBE}u',
               '-mno-unaligned-access', '-ffunction-sections', '-fdata-sections',
               '-Wl,--gc-sections', '-Wl,--undefined=__aeabi_uidiv', '-lgcc']
-    raw, symbols = lab.build('loader', sources, flags, allow_system_instructions=True)
+    raw, symbols = lab.build('loader', sources, [*flags, *host_extra], allow_system_instructions=True)
     size, b = len(raw)+32, lab.b
     assert symbols['guest'] == pair.RW and symbols['_start'] == b.ENTRY
     assert symbols['__image_end'] == b.BASE+size == pair.BASE+65568 <= b.SAFE_BODY_END+1
