@@ -28,6 +28,7 @@ uint32_t tusb_time_millis_api(void) {
 }
 bool board_clock_ok(void) { return !broken; }
 static bool wait_ticks(uint32_t n) {
+    step(); /* do not charge earlier setup time to this settling interval */
     for(unsigned i=0;i<200000u && !broken;i++) {
         uint32_t dt=step();
         if(dt>=n) return true;
@@ -51,6 +52,13 @@ bool board_prepare(void) {
     if ((prev&255)!=0x13 || (control!=0xb71b0050u && control!=0xb71b0010u) ||
         last>=12000000u || !idle() || !wait_ticks(1200)) return false;
     __asm__ volatile("msr cpsr_c,%0"::"r"(prev|0xc0u):"memory");
+#ifdef CDC_GATE
+    extern int gate_attached(void);
+    if (!gate_attached()) {
+        __asm__ volatile("msr cpsr_c,%0"::"r"(prev):"memory");
+        return false;
+    }
+#endif
     if (!idle() || !wait_ticks(1200)) {
         __asm__ volatile("msr cpsr_c,%0"::"r"(prev):"memory");
         return false;
@@ -73,6 +81,9 @@ bool board_prepare(void) {
     USB(0x114)|=1u;
     return true;
 }
+#ifdef CDC_GATE
+int board_claim(void) { return board_prepare(); }
+#endif
 #else
 bool board_prepare(void) { return false; }
 uint32_t tusb_time_millis_api(void) { return 0; }

@@ -7,7 +7,29 @@ class EchoPassed(Exception):
     pass
 
 
-def install(m, case, results):
+def inject_plug(m, released):
+    from unicorn import UC_HOOK_CODE
+    for a in (0xb1c40,0xb1cc8):
+        m.load(a, struct.pack('<I',0xe92d4010))
+        m.load(0x40000000+a, struct.pack('<I',0xe92d4010))
+    m.load(0x1967ec,bytes(4))
+    calls=[]
+    def delay(cpu, addr, size, arg):
+        assert released() and m.r[0]==10 and cpu.reg_read(UC_ARM_REG_CPSR)&255==0x13
+        calls.append(addr)
+        assert len(calls)<=3
+        m.r[0]=0
+        if len(calls)==3:
+            branch=bytes(cpu.mem_read(0x400b1c40,4))
+            assert branch[3]==0xea
+            cpu.mem_write(0xb1c40,branch)
+            m.pc=0xb1c40
+        else:
+            m.pc=m.r[14]
+    m.cpu.hook_add(UC_HOOK_CODE,delay,begin=0x1967ec,end=0x1967ec)
+
+
+def install(m, case, results, hosted=None):
     regs = {}
     old_read = m.io_read
     tick = polls = 0
@@ -49,14 +71,17 @@ def install(m, case, results):
                 if len(tx)==len(payload):
                     assert tx==payload and regs[0x104]==135
                     results[case]=dict(bytes_echoed=len(tx),polls=polls,requests=ctrl)
-                    m.cpu.emu_stop()
+                    if hosted is not None:
+                        hosted['complete']=True
+                    else:
+                        m.cpu.emu_stop()
                     return 0
                 regs[0x148]=(1<<17) | int(sent<len(payload) and sent==len(tx))
                 regs[0x1b0]=min(packet,len(payload)-sent)
         return regs.get(k,0)
     def write(addr,n,v):
         nonlocal connected,sent
-        assert m.cpu.reg_read(UC_ARM_REG_CPSR)&0xff==0xd3
+        assert m.cpu.reg_read(UC_ARM_REG_CPSR)&0xff==(0x13 if hosted is not None else 0xd3)
         if addr>=u+4096:
             regs[addr]=v
             return

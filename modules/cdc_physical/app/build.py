@@ -93,6 +93,16 @@ def build(args):
     ]
     if args.oneshot:
         flags += ['-DM1_F2_ONESHOT=1', '-DM1_DCD_EXPERIMENTAL_ALIAS=1']
+    if getattr(args,'hosted_model',False):
+        if args.oneshot or args.gated:
+            raise ValueError('hosted model is exclusive')
+        flags += ['-DHOSTED_BUS_MODEL','-DM1_DCD_EXPERIMENTAL_ALIAS=1']
+        sources[sources.index(APP.parent/'board/board.c')] = APP.parents[1]/'usb_hosted/model_board.c'
+    if args.gated:
+        if not args.oneshot:
+            raise ValueError('--gated requires --oneshot')
+        sources.append(APP.parents[1]/'usb_gate/gate.c')
+        flags += ['-DCDC_GATE=1','-DLC_RUN_TAG=0x43444332u','-I',str(args.sdk.resolve()/'core/include')]
     out = args.out_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="build-", dir=out) as tmp:
@@ -132,6 +142,8 @@ def main():
                         default=APP.parents[2] / "out" / "cdc-physical-app")
     parser.add_argument("--run-ms", type=number(1, 0x7FFFFFFF), default=120000)
     parser.add_argument('--oneshot', action='store_true', help='experimental f2 USB MMIO, terminal session')
+    parser.add_argument('--gated', action='store_true', help='wait for f2 plug interception before one-shot CDC')
+    parser.add_argument('--hosted-model', action='store_true', help='offline only: emulated ownership provider')
     args = parser.parse_args()
     try:
         build(args)

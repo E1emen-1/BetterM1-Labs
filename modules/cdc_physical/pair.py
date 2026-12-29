@@ -27,7 +27,7 @@ RW = BASE + 0x40000000
 PROBE = 0x454c4601
 
 
-def regress(out, body, symbols, test, probe):
+def regress(out, body, symbols, test, probe, gated=False):
     results = {}
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         path = Path(tmp)/'card'
@@ -51,6 +51,9 @@ def regress(out, body, symbols, test, probe):
                     if not probe:
                         from bus import install
                         install(m, case, results)
+                        if gated:
+                            from bus import inject_plug
+                            inject_plug(m, released)
                         def terminal_check():
                             assert results[case]['bytes_echoed'] == 1025 and released()
                             raise EchoPassed()
@@ -106,8 +109,11 @@ def main():
         raise SystemExit('enable assertions')
     p = argparse.ArgumentParser()
     p.add_argument('--cdc-elf', type=Path)
+    p.add_argument('--gated', action='store_true')
     args = p.parse_args()
     probe = args.cdc_elf is None
+    if args.gated and probe:
+        p.error('gated model requires --cdc-elf')
     tag = secrets.randbits(32) or 1
     out = ROOT/'out'/'cdc-physical'/f'{tag:08x}'
     out.mkdir(parents=True)
@@ -133,6 +139,8 @@ def main():
               f'-DLC_RUN_TAG={tag}u', f'-DD_ELF_SIZE={len(test)}u', f'-DD_ELF_CRC={zlib.crc32(test)}u',
               f'-DD_EXPECTED={PROBE if probe else 0}u', '-mno-unaligned-access', '-ffunction-sections',
               '-fdata-sections', '-Wl,--gc-sections', '-Wl,--undefined=__aeabi_uidiv', '-lgcc']
+    if args.gated:
+        flags += ['-DUSB_GATE_REPORT']
     raw, symbols = lab.build('loader', sources, flags, allow_system_instructions=True)
     size, b = len(raw)+32, lab.b
     assert symbols['guest'] == RW and symbols['_start'] == b.ENTRY
@@ -141,10 +149,17 @@ def main():
     words[5] = (-sum(words)-sum(struct.unpack(f'<{len(raw)//4}I', raw))) & 0xffffffff
     body = struct.pack('<8I', *words)+raw
     assert sum(struct.unpack(f'<{size//4}I', body)) & 0xffffffff == 0
-    results = regress(out, body, symbols, test, probe)
+    import check_lab2d_storage as base
+    orig = base.OEM
+    if args.gated:
+        base.OEM = tuple(a for a in orig if a != 0x1967ec)
+    try:
+        results = regress(out, body, symbols, test, probe, args.gated)
+    finally:
+        base.OEM = orig
     meta = dict(tag=tag, image_bytes=size, sha256=hashlib.sha256(body).hexdigest(),
                 test_sha256=hashlib.sha256(test).hexdigest(), crc=zlib.crc32(test), size=len(test),
-                profile='entry-probe' if probe else 'cdc-engineering', hardware_verified=False,
+                 profile='entry-probe' if probe else 'cdc-gated' if args.gated else 'cdc-engineering', hardware_verified=False,
                 model_entry='executed', tests=results)
     (out/'MANIFEST.json').write_text(json.dumps(meta, indent=2), encoding='utf8')
     (out/'M1PLUS.BIN').write_bytes(body)

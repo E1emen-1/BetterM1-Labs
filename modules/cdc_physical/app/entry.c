@@ -57,8 +57,15 @@ static void echo_step(void)
 __attribute__((section(".text.module_entry")))
 int32_t module_entry(const struct yl_api *api)
 {
+#ifdef CDC_GATE
+    extern int32_t gate_run(const struct yl_api *, uintptr_t);
+    uintptr_t sp;
+    __asm__ volatile("mov %0,sp":"=r"(sp));
+    if (sp<0x415f2000u || sp>0x415f4000u || (sp&7u) || gate_run(api,sp)!=0) return -1;
+#else
     (void)api;
     if (!board_prepare()) return -1;
+#endif
 
     const tusb_rhport_init_t usb = {TUSB_ROLE_DEVICE, TUSB_SPEED_HIGH};
     int32_t rc = -2;
@@ -67,18 +74,34 @@ int32_t module_entry(const struct yl_api *api)
     if (tusb_init(0, &usb)) {
         const uint32_t start = tusb_time_millis_api();
         rc = 0;
-        while ((uint32_t)(tusb_time_millis_api() - start) < CDC_PHYSICAL_RUN_MS) {
+        uint32_t budget = 50000000u;
+        while (budget && (uint32_t)(tusb_time_millis_api() - start) < CDC_PHYSICAL_RUN_MS) {
+            --budget;
             if (!board_clock_ok() || !dcd_m1_poll()) {
                 rc = -3;
                 break;
             }
             tud_task_ext(0, false);
             echo_step();
+#ifdef HOSTED_BUS_MODEL
+            /* Yield from the task, never from a DCD or Worker callback. */
+            if (!(budget & 7u) && ((int (*)(uint32_t))0x1967ecu)(1)) {
+                rc = -5;
+                break;
+            }
+#endif
         }
+        if (!budget && !rc) rc = -6;
     }
 
     /* Retain all ELF memory if the controller cannot be safely stopped. */
-    if (!dcd_m1_quiesce()) for (;;) { }
+    if (!dcd_m1_quiesce()) {
+#ifdef HOSTED_BUS_MODEL
+        return -7; /* simulator owns the whole instance and discards it */
+#else
+        for (;;) { }
+#endif
+    }
     if (tud_inited() && !tusb_deinit(0) && rc == 0) rc = -4;
     board_finish();
     return rc;
