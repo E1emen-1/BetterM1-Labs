@@ -30,7 +30,9 @@ def simulate(pair, out, body, symbols, test, meta):
         case = args[2]
 
         def exercise(fault):
-            target, expected = FAULTS.get(fault, (0, 'ok'))
+            target, expected = (1, 'sample') if fault == 'terminal-trace' else FAULTS.get(fault, (0, 'ok'))
+            if target and len(table)==1:
+                target = 1
             masked_reads, yields = [], []
             def init(m, released):
                 if fault is None:
@@ -73,10 +75,13 @@ def simulate(pair, out, body, symbols, test, meta):
                         masked_reads[-1] += 1
                         phase, sample = len(masked_reads), masked_reads[-1]
                         if phase == target:
+                            if fault == 'terminal-trace':
+                                # Synthetic interpolation; only the endpoints are observed.
+                                return min(12000000, 8512286 + (sample-1)*12000, 11999997 if sample <= 292 else 12000000)
                             if (fault, sample) in (('invalid-start', 1), ('invalid-sample', 2)):
                                 return PERIOD
                             if sample > 1 and fault in ('backward', 'overshoot', 'stuck', 'poll-cap'):
-                                step = {'backward': -1, 'overshoot': table[phase-1][1]+1,
+                                step = {'backward': -1, 'overshoot': 120001 if len(table)==1 else table[phase-1][1]+1,
                                         'stuck': 0, 'poll-cap': int((sample-1) % 255 == 0)}[fault]
                                 tick = (tick+step) % PERIOD
                                 return tick
@@ -91,7 +96,10 @@ def simulate(pair, out, body, symbols, test, meta):
                                 return PERIOD
                             if fault == 'yield-zero' and unmasked_reads == 2:
                                 return tick
-                    tick = (tick+120) % PERIOD
+                    step = 12000 if status()==0xd3 and table[phase-1][0]>=100000 else 120
+                    if len(table)==1 and status()==0xd3 and sample==1:
+                        step = 120
+                    tick = (tick+step) % PERIOD
                     return tick
 
                 def delay(cpu, addr, size, _):
@@ -140,6 +148,8 @@ def simulate(pair, out, body, symbols, test, meta):
             assert len(yields) == expected_successes + int(bool(fault and fault in
                 ('yield-return', 'yield-end', 'yield-zero', 'yield-late', 'yield-cpsr')))
             if fault:
+                if fault == 'terminal-trace':
+                    assert result['fault_row'] == [0x13d30013, 8512286, 12000000, 3487711, 292, 0, 0, 0]
                 if fault == 'stuck':
                     assert masked_reads[-1] == 257
                 if fault == 'poll-cap':
@@ -149,14 +159,17 @@ def simulate(pair, out, body, symbols, test, meta):
                 return dict(stage=target, fault=expected, masked_samples=masked_reads, yields=len(yields))
             if case == 'normal':
                 w = words(data)
-                assert w[73] < w[72] and w[77] < w[76], 'expected masked and yield clock wrap'
+                assert (w[73] == w[72] if len(table)==1 else w[73] < w[72]) and w[77] < w[76], 'expected masked and yield clock wrap'
                 meta['simulation'] = result
                 meta['negative_reports'] = negatives(meta, data)
                 (out/'MODEL-ONLY.bin').write_bytes(data)
             return data
 
         if case == 'normal':
-            meta['fault_models'] = {fault: exercise(fault) for fault in FAULTS}
+            meta['fault_models'] = {fault: exercise(fault) for fault in FAULTS
+                                    if len(table)!=1 or fault!='poll-cap'}
+            if meta['profile'] == 'single-10s':
+                meta['fault_models']['terminal-trace'] = exercise('terminal-trace')
         return exercise(None)
 
     base.OEM = tuple(addr for addr in original_oem if addr != DLY)

@@ -3,7 +3,9 @@
 #define SHARED 0x415e5000u
 #define HEADER 7u
 #define STRIDE 8u
-#ifdef MODEL_LONG
+#ifdef SINGLE_10S
+#define STAGES 1u
+#elif defined(MODEL_LONG) || defined(MODEL_SECONDS)
 #define STAGES 7u
 #else
 #define STAGES 4u
@@ -40,7 +42,13 @@ enum fault {
 };
 static const struct stage { uint32_t target, cap, polls; } stages[] = {
 #define STAGE(us, cap, polls) {(us) * 12u, cap, polls},
+#define SECOND STAGE
+#ifdef SINGLE_10S
+    STAGE(10000000, 120120000, 40000000)
+#else
 #include "stages.def"
+#endif
+#undef SECOND
 #undef STAGE
 };
 _Static_assert(sizeof stages / sizeof stages[0] == STAGES, "stage count");
@@ -75,6 +83,7 @@ static uint32_t stage(const struct stage *s, uint32_t ctrl, volatile uint32_t *r
             ++loops;
             if (end >= PERIOD || CTRL != ctrl) { fail = SAMPLE; break; }
             uint32_t advance = delta(prev, end);
+            if (advance > PERIOD/2 || (s->target >= PERIOD && advance > 120000u)) { fail = BUDGET; break; }
             ticks += advance;
             if (ticks > s->cap) { fail = BUDGET; break; }
             stale = advance ? 0 : stale+1;

@@ -11,6 +11,14 @@ python -B modules/irq_sweep/sweep.py decode out/irq-sweep/<批次>/short/MANIFES
 
 短档候选 `out/irq-sweep/<批次>/short/irq-sweep-short.zip` 仅含配对的 `M1PLUS.BIN` 和 `TEST.ELF`。同一 ELF 依序执行 100、250、500、1000 µs；2、5、10 ms 仅在 `--all` 生成的 `model-long` 模型中执行，不输出配对 ZIP 或可直接部署的 `M1PLUS.BIN`。保留短档对应 `MANIFEST.json`；不要混用不同批次的文件。`MODEL-ONLY.bin` 和 `MODEL-FAULT.bin` 都是模型结果。未上机验证；作为候选，应在同一 3.2-f2 机型的已有无屏蔽、单独 IRQ、单独 FIQ 和 100 µs 联合屏蔽档均通过之后才考虑短档扫频。同套重跑前归档并移走上次 `LCDFAT.BIN`。重启、异常或缺报告即停止；缺报告并不能确定原因是 WDT。
 
+短档通过后可用 `python -B modules/irq_sweep/sweep.py build --extended` 生成 `extended/irq-sweep-extended.zip`，沿用七档模型，最大连续目标 10 **毫秒**。`--all` 仍不产生扩展包。`build --seconds-model` 仅做 ARM 离线计数对照，最高 10 s，长阶段每次采样注入 12000 ticks，不生成卡包。多圈时核对累计值取模与首末差一致，单步超过半圈报错；整圈漏采无法识别。模型不包含真实中断积压、外部监控或看门狗复位。
+
+## 单窗 10 s 实验（3.2-f2）
+
+**暂停实机复跑。** 实板出现 `COUNT == 12000000`，既有程序在累加前按 SAMPLE 错误恢复退出。保留原判据用于离线回归；`terminal-trace` 仅按实测起点、最后有效值和异常终值构造缩短的采样轨迹，不模拟真实耗时或复位。相同构建的标签不区分多次触发。
+
+`python -B modules/irq_sweep/sweep.py build --single-10s` 单独生成 `single-10s/irq-sweep-single-10s.zip`。只做一次联合屏蔽，不做前置梯度。目标 120000000 ticks，累计上限 120120000，单步上限 120000，最多 40000000 次轮询；这些是软件检查而非硬件时限。模型按 1 ms 注入步进，覆盖十圈和 13 种故障，未跑满四千万次预算，不模拟真实中断积压或复位。测量期间不喂狗。恢复后才调用宿主延时并返回，若复位或卡死可能没有报告。仅使用备份后的专用测试卡，USB 断开，触发一次；异常后不重试。
+
 ## 时间预算与恢复
 
 延续 `irq_window` 的 SDK CPSR 操作和通道 5 只读计时，延续 `wdt_runtime` 的 3.2-f2 OEM `dly_tsk(1)` 和配对构建，继续使用 `cdc_physical` 的加载器、链接脚本与 `pair.regress`。整个 guest 使用现有 64 KiB 保留区（含 8 KiB 栈）、无堆；配对宿主只读 FAT32 校验 ELF 后释放 SD 再进入 guest。初始要求 ARM SVC、I/F 均开、入口 SP 为 `0x415F4000`。每档重新读取 CPSR，验证 0x13→0xD3，窗内只读计数器及控制寄存器；统一恢复所保存的 I/F 并核验回到 0x13，之后才执行 OEM 让出。每个通过检查的屏蔽窗后（含最后一档）让出一次，并实测调用前后计数，校验返回码、CPSR、控制字和间隔。OEM 返回后若只改变 I/F，则尝试恢复再报错；已改变执行模式/状态时不强改。任一故障停止整个扫频，不让出失败的屏蔽窗、不进下一档。

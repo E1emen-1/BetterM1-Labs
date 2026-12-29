@@ -17,6 +17,10 @@ CDC = HERE.parent/'cdc_physical'
 TABLE = tuple(tuple(map(int, row)) for row in re.findall(
     r'^STAGE\((\d+), (\d+), (\d+)\)$', (HERE/'stages.def').read_text(), re.M))
 PROFILES = {'short': TABLE[:4], 'model-long': TABLE}
+PROFILES['extended'] = TABLE
+PROFILES['single-10s'] = ((10000000, 120120000, 40000000),)
+PROFILES['model-seconds'] = TABLE[:2] + tuple(tuple(map(int, row)) for row in re.findall(
+    r'^SECOND\((\d+), (\d+), (\d+)\)$', (HERE/'stages.def').read_text(), re.M))
 PERIOD, YIELD_MAX = 12000000, 1200000
 ARM_STATE = 0x13d30013
 FAULTS = ('ok', 'entry-state', 'control', 'mask-state', 'start', 'sample',
@@ -62,8 +66,11 @@ def decode(meta, data):
         row = w[start_at:start_at+8]
         state, start, end, ticks, loops, ys, ye, rc = row
         if i <= done:
+            if profile == 'single-10s':
+                check(ticks <= loops*120000, 'single window step bound')
             check(state == ARM_STATE and max(start, end, ys, ye) < PERIOD and not rc, f'stage {i}: state/clock/rc')
-            check(us*12 <= ticks <= cap and ticks == (end-start) % PERIOD and 0 < loops <= polls,
+            check(us*12 <= ticks <= cap and ticks % PERIOD == (end-start) % PERIOD and
+                  0 < loops <= polls and ticks <= loops*(PERIOD//2),
                   f'stage {i}: masked budget')
             gap = (ye-ys) % PERIOD
             check(0 < gap <= YIELD_MAX, f'stage {i}: yield budget')
@@ -77,7 +84,7 @@ def decode(meta, data):
                 check(not (ys or ye or rc), 'yield despite masked fault')
             if fault >= 10:
                 check(state == ARM_STATE and us*12 <= ticks <= cap and
-                      max(start, end) < PERIOD and ticks == (end-start) % PERIOD and loops > 0,
+                      max(start, end) < PERIOD and ticks % PERIOD == (end-start) % PERIOD and loops > 0,
                       'yield without valid masked stage')
         else:
             check(not any(row), 'activity after failure')
@@ -93,7 +100,8 @@ def negatives(meta, data):
               71, 72, 73, 74, 75, 76, 77, 78):
         w = list(words(data))
         # Poll and yield observations have a range, not an exact expected value.
-        w[i] = 12000000 if i in (75, 76, 77) else w[i] ^ 1
+        w[i] = (PROFILES[meta['profile']][0][2]+1 if i == 75 else
+                PERIOD if i in (76, 77) else w[i] ^ 1)
         w[-1] = -sum(w[:-1]) & 0xffffffff
         cases.append(struct.pack('<128I', *w))
     for bad in cases:
@@ -115,8 +123,12 @@ def build(pair, root, profile):
         os.environ[key] = str(out)
     tag = secrets.randbits(32) or 1
     common = ['-I'+str(yl/'module'), f'-DLC_RUN_TAG={tag}u']
-    if profile == 'model-long':
+    if profile in ('model-long', 'extended'):
         common += ['-DMODEL_LONG']
+    if profile == 'model-seconds':
+        common += ['-DMODEL_SECONDS']
+    if profile == 'single-10s':
+        common += ['-DSINGLE_10S']
     elf_path = out/'TEST.ELF'
     subprocess.run(['arm-none-eabi-gcc', *lab.flags, *common, '-I'+str(sdk/'core/include'),
                     '-T', CDC/'probe.ld', HERE/'sweep.c', '-o', elf_path], check=True)
@@ -141,7 +153,7 @@ def build(pair, root, profile):
     header[5] = (-sum(header)-sum(struct.unpack(f'<{len(raw)//4}I', raw))) & 0xffffffff
     body = struct.pack('<8I', *header)+raw
     assert not sum(struct.unpack(f'<{size//4}I', body)) & 0xffffffff
-    meta = dict(tag=tag, profile=profile, hardware_verified=False, offline_only=profile!='short',
+    meta = dict(tag=tag, profile=profile, hardware_verified=False, offline_only=profile.startswith('model-'),
                 image_bytes=size, sha256=hashlib.sha256(body).hexdigest(),
                 test_sha256=hashlib.sha256(test).hexdigest(), crc=zlib.crc32(test), size=len(test),
                 budget=[dict(target_us=us, max_ticks=cap, max_polls=polls)
@@ -149,9 +161,9 @@ def build(pair, root, profile):
     from model import simulate
     meta['tests'] = simulate(pair, out, body, symbols, test, meta)
     (out/'MANIFEST.json').write_text(json.dumps(meta, indent=2)+'\n', encoding='utf8')
-    if profile == 'short':
+    if profile in ('short','extended','single-10s'):
         (out/'M1PLUS.BIN').write_bytes(body)
-        with zipfile.ZipFile(out/'irq-sweep-short.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(out/f'irq-sweep-{profile}.zip', 'w', zipfile.ZIP_DEFLATED) as z:
             for name in ('M1PLUS.BIN', 'TEST.ELF'):
                 z.write(out/name, name)
     print(out, meta['simulation'], flush=True)
@@ -161,7 +173,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     cmds = p.add_subparsers(dest='command', required=True)
     b = cmds.add_parser('build')
-    b.add_argument('--all', action='store_true', help='also build and exercise offline-only 2/5/10 ms')
+    group = b.add_mutually_exclusive_group()
+    group.add_argument('--all', action='store_true', help='short package plus 2/5/10 ms model only')
+    group.add_argument('--extended', action='store_true', help='after short acceptance: package through 10 ms')
+    group.add_argument('--seconds-model', action='store_true', help='simulate multi-wrap timing through 10 s; no card package')
+    group.add_argument('--single-10s', action='store_true', help='experimental: one continuous 10 s mask; reset possible')
     d = cmds.add_parser('decode')
     d.add_argument('manifest', type=Path)
     d.add_argument('report', type=Path)
@@ -180,7 +196,7 @@ def main():
     import pair
     root = pair.ROOT/'out/irq-sweep'/secrets.token_hex(4)
     root.mkdir(parents=True)
-    for profile in PROFILES if args.all else ('short',):
+    for profile in (('short','model-long') if args.all else ('single-10s',) if args.single_10s else ('model-seconds',) if args.seconds_model else ('extended',) if args.extended else ('short',)):
         build(pair, root, profile)
     return 0
 
