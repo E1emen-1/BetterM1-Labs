@@ -97,14 +97,14 @@ def build(args, *, active_tag=None):
         "-fno-common", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
         "-Wall", "-Wextra", "-Werror",
         "-I", str(APP), "-I", str(yl), "-isystem", str(tiny),
+        "-I", str(args.sdk.resolve()/'bsp/usb/board/include'),
         f"-DCDC_PHYSICAL_VID={args.vid}", f"-DCDC_PHYSICAL_PID={args.pid}",
         f"-DCDC_PHYSICAL_RUN_MS={args.run_ms}u",
     ]
     if active_tag is not None:
         flags += ['-DCDC_GATE=1', '-DHOSTED_DIAG', '-DHOSTED_ACTIVE',
                   '-DM1_DCD_EXPERIMENTAL_ALIAS=1', f'-DLC_RUN_TAG={active_tag}u',
-                  '-I', str(args.sdk.resolve()/'core/include'),
-                  '-I', str(args.sdk.resolve()/'bsp/usb/board/include')]
+                  '-I', str(args.sdk.resolve()/'core/include')]
     if args.oneshot:
         flags += ['-DM1_F2_ONESHOT=1', '-DM1_DCD_EXPERIMENTAL_ALIAS=1']
     if getattr(args,'hosted_model',False):

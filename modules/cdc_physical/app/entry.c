@@ -43,6 +43,9 @@ void tud_umount_cb(void)
 
 void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
 {
+#ifdef HOSTED_ACTIVE
+    if (!itf) branch_event(0xd4u | (dtr ? 1u:0u) | (rts ? 2u:0u));
+#endif
     (void)rts;
     if (itf == 0 && !dtr) {
         reset_pending();

@@ -48,6 +48,9 @@ def install(m, case, results, hosted=None):
     if idle_test and hosted.get('string_test'):
         requests.insert(10,(128,6,0x302,0x409,255))
     set_line=8 if idle_test else 4
+    lifecycle=hosted and hosted.get('variant') in ('lifecycle','line_fail','line_abort')
+    if lifecycle:
+        requests.extend([(0x21,0x22,v,0,0) for v in (0,1,0,3)])
     u = 0x21000000
     packet = 512 if case=='mbr' else 64
     def read(addr, n):
@@ -62,7 +65,7 @@ def install(m, case, results, hosted=None):
         k = addr-u
         if k == 0x14c and connected:
             polls += 1
-            if idle_test and hosted.get('idle'):
+            if (idle_test or lifecycle) and hosted.get('idle'):
                 hosted['idle']-=1
                 if hosted['idle']==158 and hosted.get('variant')=='late': regs[0x144]=8
                 if hosted['idle']==10 and hosted.get('variant')=='stale': regs[0x144]=8
@@ -118,6 +121,11 @@ def install(m, case, results, hosted=None):
             regs['next']=True
             regs[0x144]=8
             variant=hosted.get('variant') if hosted else None
+            if lifecycle and ctrl in (4,6,7,8,9,10):
+                regs[0x144]=0
+                regs['next']=False
+                hosted['idle']=40
+                if ctrl==7 and variant!='lifecycle': regs[0x144]=16 if variant=='line_fail' else 32
             if ctrl==3 and variant in ('config_gap','all_gap','dar_loss'):
                 assert regs[0x104]==0x87
                 regs[0x144]=0

@@ -264,6 +264,15 @@ def verify(pair, out, body, symbols, test, meta):
                 elif fault == 'unplug':
                     assert device.injected and g[7] == 1 and not g[14] and not device.echo, g
                     assert not g[12] and g[50:53] == (8, 0, 8), g
+                elif fault=='lifecycle':
+                    path=result['branches']['path']
+                    assert not g[12] and g[53:59]==(1,11,1,1,1025,1025) and device.echo[case]['bytes_echoed']==1025,result
+                    # The one-shot DTR marker may fall in the discarded middle; g[56] above is sticky.
+                    assert result['branches']['overflow'] and path.endswith('81 82 90 E0'),path
+                    assert all(code in path.split() for code in ('D1','D2','D4','D5','D7')),path
+                    meta['lifecycle']=result
+                elif fault in ('line_fail','line_abort'):
+                    assert result['cdc_rc']==-3 and result['board']['samples']['dcd']==('A7' if fault=='line_fail' else 'A8') and not device.echo,result
                 elif fault in ('dar_reject','dar_loss','addr_timeout','config_timeout','cx_fail','cx_abort'):
                     s=result['board']['samples']
                     assert g[12]==13 and result['cdc_rc']==-3 and s['dcd']=={'cx_fail':'A7','cx_abort':'A8','dar_reject':'CF'}.get(fault,'AB'),result
@@ -313,7 +322,7 @@ def verify(pair, out, body, symbols, test, meta):
                                max_masked_instructions=device.longest, **device.echo.get(case, {}))
             return data
         if case == 'normal':
-            for fault in ('config_gap','all_gap','dar_loss','dar_reject','addr_timeout','config_timeout','cx_fail','cx_abort','together','no_read_end',
+            for fault in ('lifecycle','line_fail','line_abort','config_gap','all_gap','dar_loss','dar_reject','addr_timeout','config_timeout','cx_fail','cx_abort','together','no_read_end',
                           'idle_get','string','late','resync','orphan','irq_before', 'irq_during', 'busy', 'enabled', 'stale', 'reset',
                           'stuck', 'restore', 'unplug', *BLOCKED, 'pulse','replay','tick_stop','timer_stop','delay_error','late_irq','reopen','retry','slow_reset','warm','warm_clear','warm_irq','warm_link','warm_dma'):
                 exercise(fault)

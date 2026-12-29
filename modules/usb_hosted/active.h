@@ -5,13 +5,17 @@ extern int active_release(void);
 extern int active_echo(void);
 static uint32_t expected_p, expected_u;
 #define G gate_report
-/* One task writes. Preserve the first 32 transitions and the latest event. */
+/* One task writes. Preserve the first 20 and rolling last 12 events. */
 void branch_event(unsigned id) {
     volatile uint8_t *b=(volatile uint8_t *)(G+86);
     if (b[3]==id) return;
     b[3]=(uint8_t)id;
     if (b[0]<32) { b[4+b[0]]=(uint8_t)id; ++b[0]; }
-    else b[1]=1;
+    else {
+        b[1]=1;
+        for(unsigned i=24;i<35;i++) b[i]=b[i+1];
+        b[35]=(uint8_t)id;
+    }
 }
 static void first_error(unsigned code) {
     volatile uint8_t *b=(volatile uint8_t *)(G+86);

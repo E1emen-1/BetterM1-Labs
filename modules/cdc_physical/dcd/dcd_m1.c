@@ -1,5 +1,6 @@
 #include "dcd_m1.h"
 #include "device/dcd.h"
+#include "bsp/m1_fotg210.h"
 
 /* Board preparation must independently establish exclusive ownership, PHY,
  * IRQ routing and a running timebase. This opt-in additionally attests the
@@ -13,7 +14,7 @@
 #define USB_BASE UINT32_C(0x21000000)
 #define USB(r) (*(volatile uint32_t *)(uintptr_t)(USB_BASE + (uint32_t)(r)))
 enum {
-    MAIN = 0x100, ADDRESS = 0x104, PHY = 0x114, CX = 0x120,
+    MAIN = 0x100, ADDRESS = M1_FOTG_DAR, PHY = 0x114, CX = M1_FOTG_CX,
     GROUP_MASK = 0x130, CX_MASK = 0x134, FIFO_MASK = 0x138,
     BUS_MASK = 0x13c, CX_STATUS = 0x144, FIFO_STATUS = 0x148,
     BUS_STATUS = 0x14c, RX_ZLP = 0x150, TX_ZLP = 0x154,
@@ -96,19 +97,20 @@ static void completion(unsigned path) {
 }
 static void order_cpu_writes(void);
 static bool config_ready;
-static unsigned read_blockers(uint32_t cx) {
+#include "bsp/m1_cdc_status.h"
+static unsigned status_blockers(uint32_t cx, bool write) {
     unsigned type=last_setup[0], req=last_setup[1];
     bool known=(type==0x80 && (req==6 || req==8)) || (type==0x81 && req==10) ||
            (type>=0x80 && type<=0x82 && req==0) ||
            (type==0xa1 && req==0x21 && d.ctrl_length==7 && d.ctrl_done==7);
     unsigned dar=USB(ADDRESS);
     unsigned mask=(!config_ready ? BIT(0):0) | (!d.ctrl_valid ? BIT(1):0) |
-        (!read_end || !d.ctrl_length ? BIT(2):0) | (!known ? BIT(3):0) |
+        (!write && (!read_end || !d.ctrl_length) ? BIT(2):0) | (!write && !known ? BIT(3):0) |
         (!gate_report[55] ? BIT(4):0) | (!(dar&AFTER_CONFIG) ? BIT(5):0) |
         (d.dma_kind!=DMA_NONE || d.dma_error || (USB(VDMA_EP0)&ACTIVE) ? BIT(6):0) |
         (USB(VDMA_STATUS) ? BIT(7):0) | (cx || USB(CX_STATUS) ? BIT(8):0) |
         ((USB(BUS_STATUS)&(BUS_RESET|BUS_SUSPEND)) ? BIT(9):0) |
-        (dar==UINT32_MAX ? BIT(10):0) | (d.ep[0].addr || !d.ctrl_dir ? BIT(11):0);
+        (dar==UINT32_MAX ? BIT(10):0) | ((write ? (d.ep[0].addr!=0x80 || d.ctrl_dir) : (d.ep[0].addr || !d.ctrl_dir)) ? BIT(11):0);
     gate_report[104]=(gate_report[104]&0xff00ffffu)|((dar&255u)<<16)|BIT(25);
     gate_report[105]=mask|((uint32_t)d.ctrl_done<<16);
     return mask;
@@ -121,7 +123,7 @@ static bool commit_config(void) {
     if (before==UINT32_MAX || last_setup[2]>1 || last_setup[3] || last_setup[4] ||
         last_setup[5] || d.ctrl_length || d.dma_kind!=DMA_NONE || d.dma_error ||
         (enable && (!d.ep[1].mps || !d.ep[2].mps || !d.ep[3].mps))) return false;
-    const unsigned want=enable ? before|AFTER_CONFIG : before&~AFTER_CONFIG;
+    const unsigned want=m1_fotg_dar_config(before,enable);
     USB(ADDRESS)=want;
     order_cpu_writes();
     const unsigned after=USB(ADDRESS);
@@ -464,12 +466,18 @@ bool dcd_m1_poll(void) {
         USB(CX_STATUS)=cx & ~CX_END;
         branch_event(0xbc);
     }
-    if (d.ep[0].phase==WAIT_CX_END && timed_out(now,d.ep[0].since,50) && !read_blockers(cx)) {
+    if (d.ep[0].phase==WAIT_CX_END && !(cx&CX_END)) {
+        enum m1_cdc_status_kind kind=m1_cdc_status_classify(last_setup,0,d.ctrl_done);
+        /* First quiet poll after CX_DONE for validated CDC writes. A pending
+         * SETUP takes precedence above; never ACK a replaced request. */
+        if ((kind || timed_out(now,d.ep[0].since,50)) && !status_blockers(cx,kind!=M1_CDC_STRICT)) {
         if (software_count<255) ++software_count;
-        completion(0xb3);
+        if (kind) branch_event(kind==M1_CDC_LINES ? 0xd1 : 0xd2);
+        else completion(0xb3);
         d.ctrl_valid=false;
         xfer_complete(&d.ep[0],XFER_RESULT_SUCCESS);
         return !d.fatal;
+        }
     }
 #endif
     if (d.ep[0].phase != IDLE && timed_out(now, d.ep[0].since, CONTROL_TIMEOUT) &&

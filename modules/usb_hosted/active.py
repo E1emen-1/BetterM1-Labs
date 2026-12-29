@@ -70,6 +70,7 @@ def package(out, tag, test):
     meta = dict(tag=tag, profile='active', clock_trace=3, branch_trace=1, dcd_trace=2, config_trace=1, run_ms=120000, hardware_verified=False, image_bytes=size,
                 sha256=hashlib.sha256(body).hexdigest(), test_sha256=hashlib.sha256(test).hexdigest(),
                 crc=zlib.crc32(test), size=len(test), report_address=REPORT)
+    meta['cdc_status_trace']=1
     meta['tests'] = check_active.verify(pair, out, body, symbols, test, meta)
     meta['negative_reports'] = negatives(meta, (out/'MODEL-ONLY.bin').read_bytes())
     (out/'MANIFEST.json').write_text(json.dumps(meta, indent=2), encoding='utf8')

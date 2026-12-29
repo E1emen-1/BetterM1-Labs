@@ -4,6 +4,12 @@
 
 ## 验收范围
 
+### 协作基线 · HOSTED-10
+
+三个仓库并列检出，Python 构建脚本直接取相邻源码，不读取 CMake pin。使用 [SDK fd16c90](https://github.com/XiaoyiM1-reverse/BetterM1-SDK/tree/fd16c903a209ce1c17e3fbb27b5d981e58acb452) 和 [YILoader 143a60f](https://github.com/XiaoyiM1-reverse/YILoader/tree/143a60f)。在 Labs 根目录安装 `python -m pip install -r requirements-model.txt pyserial`，确保 ARM GNU 工具链在 PATH。`python -B modules/usb_hosted/active.py pair` 仅构建和运行模型，不访问实机。每次新建随机批次，不要混用文件。PC 工具离线回归：`python -B -m unittest discover -s tools/usb_log`。
+
+两次 Windows 测试均完成 16 项递减长度与重开后 1025 B 复测，单轮每方向 6978 B 与抓包逐字节相符。两次均未取得卡端报告；第二次 PnP 在场 78.685 秒，用户观察疑似黑屏。不能将空闲基线的正常退出计入活动测试，也未证实休眠或控制器故障。下一项优先记录停止前运行状态、主机背压和释放结果。回显模式勿混发文本日志。抓包、JSONL、设备标识及原始报告仅本地留存。
+
 | 项目 | 3.2-f2 实机边界 |
 |---|---|
 | 空闲会话 | Windows CDC ACM 枚举、约 120 秒无人打开端口、正常停止并返回宿主，已有一次通过记录。 |
@@ -20,6 +26,14 @@
 4. 不主动拔插，等待会话结束及写卡停止，插线后预留至少 130 秒。正常关机取卡，保存抓包、串口结果、是否重启以及 LCDFAT.BIN。异常不反复触发，不在写卡时断电。下一次连接前冷启动；不承诺同次开机恢复原厂 MSC。
 
 ## 时序与报告
+
+### HOSTED-10 · cdc_status_trace=1
+
+配套 SDK 须提供 `bsp/m1_cdc_status.h`。仅对接口 0 合格的控制线设置、完整 7 B 线路编码，在 CX_DONE 后首次满足配置、状态 IN、DMA 和总线静默条件的轮询中尝试软件完成。新 SETUP、复位和显式错误优先；未证明总线 ACK。控制读沿用 50 ms 判定。字 53–54 的最近复查现在包含控制写，bit11 按当前请求方向判定。
+
+轨迹 D1/D2 分别表示控制线/编码软件完成，D4–D7 为控制线回调值 0–3 加 D4；80 为首次连接，81 首次接收，82 首次交给发送栈。溢出后保留前 20 和末 12 个事件，中间可能缺失。D7 事件与报告快照签名分属不同字段。
+
+先运行 `python -B tools/usb_log/hosted_check.py --execute --wait-new --trace run01.jsonl`，再插线。单独冷启动可加 `--length 64` 定位，换用新的日志名。先测 1025 B、递减边界、重开再测；失败保留 PC 追踪、USBPcap 和单次卡报告。固件发送计数只表示入队，主机逐字节比较才判断回显。
 
 ### HOSTED-09 · config_trace=1
 

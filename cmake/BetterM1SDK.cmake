@@ -2,7 +2,7 @@ include(FetchContent)
 
 FetchContent_Declare(betterm1_sdk
   GIT_REPOSITORY https://github.com/XiaoyiM1-reverse/BetterM1-SDK.git
-  GIT_TAG 68df1caac0ac01f357f135e8baceaa3ebc77164c)
+  GIT_TAG fd16c903a209ce1c17e3fbb27b5d981e58acb452)
 FetchContent_MakeAvailable(betterm1_sdk)
 
 if(NOT TARGET BetterM1::BSP)
