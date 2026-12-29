@@ -134,10 +134,10 @@ def simulate(pair, out, body, symbols, test, meta):
         pair.run = original
 
 
-def build(pair, root, profile, *, package=None):
+def build(pair, root, profile, *, package=None, guest=None, extra=(), verify=simulate):
     lab, sdk, yl = pair.lab, pair.SDK, pair.YL
     tag = secrets.randbits(32) or 1
-    _, kind = PROFILES[profile]
+    kind = PROFILES[profile][1] if guest is None else None
     out = root/profile
     out.mkdir()
     lab.out = out
@@ -146,15 +146,16 @@ def build(pair, root, profile, *, package=None):
     common = ['-I'+str(yl/'module'), f'-DLC_RUN_TAG={tag}u']
     elf_path = out/'TEST.ELF'
     options = ['-DMASKED', '-DWINDOW_MASK=M1_INTERRUPT_'+kind] if kind else []
+    guest = guest or HERE/'window.c'
     subprocess.run(['arm-none-eabi-gcc', *lab.flags, *common, *options, '-I'+str(sdk/'core/include'),
-                    '-T', CDC/'probe.ld', HERE/'window.c', '-o', elf_path], check=True)
+                    '-T', CDC/'probe.ld', guest, *extra, '-o', elf_path], check=True)
     test = elf_path.read_bytes()
     src = pair.ROOT/'src'
     sd, fat, elf = sdk/'bsp/sd', sdk/'middleware/fatfs', sdk/'middleware/elf'
     ff = sdk/'third_party/fatfs/source'
     sources = [src/'boot02_entry.S', src/'lab2d_storage.c', CDC/'loader.c', yl/'hosted/invoke.S',
                src/'lab2d_string.c', sd/'src/blockdev.c', sd/'src/sd_poll.c', fat/'diskio.c',
-               ff/'ff.c', elf/'elf_loader.c', HERE/'window.c']
+               ff/'ff.c', elf/'elf_loader.c', guest]
     flags = ['-I'+str(d) for d in (sdk/'bsp/include', sd/'include', fat/'include', ff, elf)]
     flags += [*common, '-T', CDC/'loader.ld', '-DD_FATFS', '-DBETTERM1_FATFS_READONLY=1',
               '-DHOST_REPORT', '-Wl,--wrap=d_fat_run', f'-DD_ELF_SIZE={len(test)}u',
@@ -172,7 +173,7 @@ def build(pair, root, profile, *, package=None):
     meta = dict(tag=tag, profile=profile, hardware_verified=False, initial_candidate=not kind,
                 image_bytes=size, sha256=hashlib.sha256(body).hexdigest(),
                 test_sha256=hashlib.sha256(test).hexdigest(), crc=zlib.crc32(test), size=len(test))
-    meta['tests'] = simulate(pair, out, body, symbols, test, meta)
+    meta['tests'] = verify(pair, out, body, symbols, test, meta)
     (out/'MANIFEST.json').write_text(json.dumps(meta, indent=2), encoding='utf8')
     if not kind or (profile in ('irq', 'fiq', 'all') and package == profile):
         (out/'M1PLUS.BIN').write_bytes(body)
