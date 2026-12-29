@@ -41,7 +41,7 @@ SECTIONS {
 }
 
 ASSERT(module_entry == __slot_base, "module_entry moved from the slot base")
-ASSERT(DEFINED(HOSTED_ACTIVE) ? (gate_report == __rw_start && __report_end == __rw_start + 252) : 1,
-       "HOSTED-03 requires a 63-word report at RW base")
+ASSERT(DEFINED(HOSTED_ACTIVE) ? (gate_report == __rw_start && __report_end == __rw_start + 424) : 1,
+       "Hosted configuration trace requires 106 words at RW base")
 ASSERT(__rw_start - __ram_alias >= __rx_end, "RX and RW overlap via alias")
 ASSERT(__rw_end <= __guard_start, "image reaches the protected guard/stack")

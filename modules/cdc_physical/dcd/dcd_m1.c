@@ -65,6 +65,97 @@ static struct {
 
 static uint32_t time_now(void) { return tusb_time_millis_api(); }
 
+#ifdef HOSTED_ACTIVE
+extern volatile uint32_t gate_report[];
+extern void branch_event(unsigned);
+static uint8_t last_setup[8];
+static bool read_end;
+static unsigned history, software_count;
+/* After configuration reuse the nine snapshot words: four SETUPs, newest
+ * first, plus saturating completion counters. Fatal diagnostics take priority. */
+static void trace_setup(void) {
+    volatile uint32_t *p=gate_report+95;
+    if (!history && !gate_report[55]) return;
+    if (!history) {
+        for (unsigned i=1;i<9;i++) p[i]=0;
+        p[0]=0xd8000000u;
+    }
+    for (unsigned i=8;i>2;--i) p[i]=p[i-2];
+    for (unsigned i=0;i<2;i++) {
+        const uint8_t *s=last_setup+4*i;
+        p[1+i]=s[0]|((unsigned)s[1]<<8)|((unsigned)s[2]<<16)|((unsigned)s[3]<<24);
+    }
+    if (history<4) ++history;
+    p[0]=(p[0]&~7u)|history;
+}
+static void completion(unsigned path) {
+    if (!history) return;
+    unsigned shift=3+5*(path-0xb0);
+    if (((gate_report[95]>>shift)&31u)!=31u) gate_report[95]+=1u<<shift;
+    if (path!=0xb0) branch_event(path);
+}
+static void order_cpu_writes(void);
+static bool config_ready;
+static unsigned read_blockers(uint32_t cx) {
+    unsigned type=last_setup[0], req=last_setup[1];
+    bool known=(type==0x80 && (req==6 || req==8)) || (type==0x81 && req==10) ||
+           (type>=0x80 && type<=0x82 && req==0) ||
+           (type==0xa1 && req==0x21 && d.ctrl_length==7 && d.ctrl_done==7);
+    unsigned dar=USB(ADDRESS);
+    unsigned mask=(!config_ready ? BIT(0):0) | (!d.ctrl_valid ? BIT(1):0) |
+        (!read_end || !d.ctrl_length ? BIT(2):0) | (!known ? BIT(3):0) |
+        (!gate_report[55] ? BIT(4):0) | (!(dar&AFTER_CONFIG) ? BIT(5):0) |
+        (d.dma_kind!=DMA_NONE || d.dma_error || (USB(VDMA_EP0)&ACTIVE) ? BIT(6):0) |
+        (USB(VDMA_STATUS) ? BIT(7):0) | (cx || USB(CX_STATUS) ? BIT(8):0) |
+        ((USB(BUS_STATUS)&(BUS_RESET|BUS_SUSPEND)) ? BIT(9):0) |
+        (dar==UINT32_MAX ? BIT(10):0) | (d.ep[0].addr || !d.ctrl_dir ? BIT(11):0);
+    gate_report[104]=(gate_report[104]&0xff00ffffu)|((dar&255u)<<16)|BIT(25);
+    gate_report[105]=mask|((uint32_t)d.ctrl_done<<16);
+    return mask;
+}
+/* DAR is a controller enable, not a status ACK. Only commit once the
+ * stack has accepted configuration and queued its status IN. */
+static bool commit_config(void) {
+    const bool enable=last_setup[2]==1;
+    const unsigned before=USB(ADDRESS);
+    if (before==UINT32_MAX || last_setup[2]>1 || last_setup[3] || last_setup[4] ||
+        last_setup[5] || d.ctrl_length || d.dma_kind!=DMA_NONE || d.dma_error ||
+        (enable && (!d.ep[1].mps || !d.ep[2].mps || !d.ep[3].mps))) return false;
+    const unsigned want=enable ? before|AFTER_CONFIG : before&~AFTER_CONFIG;
+    USB(ADDRESS)=want;
+    order_cpu_writes();
+    const unsigned after=USB(ADDRESS);
+    gate_report[104]=BIT(24)|(before&255u)|((after&255u)<<8);
+    gate_report[105]=0;
+    if (after==UINT32_MAX || ((after^want)&255u)) return false;
+    config_ready=enable;
+    branch_event(enable?0xc1:0xc0);
+    return true;
+}
+/* Reuse the connection snapshots only after an anomaly. A subsequent
+ * fatal event supersedes a deferred wait, preserving the defer count. */
+static void diagnostic(unsigned code, uint32_t now) {
+    volatile uint32_t *p = gate_report + 95;
+    const endpoint_t *e = &d.ep[0];
+    unsigned count = software_count;
+    if ((p[0] >> 24) == 0xd7 && (p[0] & 255u) != 0xa2) return;
+    if (code == 0xa2 && count < 255) ++count;
+    branch_event(code);
+    p[1] = e->addr | ((unsigned)e->phase << 8) | ((unsigned)d.dma_kind << 16) |
+           (d.dma_kind ? (unsigned)d.dma_ep << 24 : 0u);
+    p[2] = e->total | ((uint32_t)e->done << 16);
+    p[3] = e->since;
+    p[4] = now - e->since;
+    for (unsigned i=0; i<2; ++i) {
+        const uint8_t *s = last_setup + 4*i;
+        p[5+i] = s[0] | ((unsigned)s[1]<<8) | ((unsigned)s[2]<<16) | ((unsigned)s[3]<<24);
+    }
+    p[7] = d.dma_kind ? d.dma_len : 0;
+    p[8] = d.dma_kind ? now - d.dma_since : 0;
+    p[0] = 0xd7000000u | (count << 8) | code;
+}
+#endif
+
 static bool timed_out(uint32_t now, uint32_t since, uint32_t limit) {
     return (uint32_t)(now - since) >= limit;
 }
@@ -100,13 +191,19 @@ static uint8_t ctrl_status_ep(void) {
     return d.ctrl_length != 0 && d.ctrl_dir == 0x80u ? 0x00u : 0x80u;
 }
 
-static void fail(void) {
+static void fail_code(unsigned code) {
+#ifdef HOSTED_ACTIVE
+    if (!d.fatal) diagnostic(code, time_now());
+#else
+    (void)code;
+#endif
     d.fatal = true;
     if (d.live) {
         USB(PHY) |= PHY_UNPLUG;
         order_cpu_writes();
     }
 }
+#define fail() fail_code(0xaa)
 
 static void close_data_endpoint(unsigned ep) {
     const unsigned shift = 8u * (ep - 1u);
@@ -120,7 +217,7 @@ static bool dma_start(unsigned ep, dma_kind_t kind, bool in, uint16_t len) {
     const uint32_t stale = USB(VDMA_STATUS);
     if ((USB(c) & ACTIVE) != 0 || (stale & (DMA_DONE_MASK | DMA_ERROR_MASK)) != 0) {
         d.dma_error = true;
-        fail();
+        fail_code(0xa4);
         return false;
     }
     USB(c) = (USB(c) & UINT32_C(0xfe0000f8)) | ((uint32_t)len << 8) |
@@ -154,7 +251,7 @@ static bool dma_release(uint32_t status) {
     order_cpu_writes();
     if ((USB(VDMA_STATUS) & (DMA_DONE_MASK | DMA_ERROR_MASK)) != 0) {
         d.dma_error = true;
-        fail();
+        fail_code(0xa4);
         return false;
     }
     d.dma_kind = DMA_NONE;
@@ -168,6 +265,11 @@ static void consume_dma(uint32_t status, bool discard) {
     if (!dma_release(status) || discard) return;
 
     if (kind == DMA_SETUP) {
+#ifdef HOSTED_ACTIVE
+        memcpy(last_setup, bounce, 8);
+        read_end = false;
+        trace_setup();
+#endif
         d.ctrl_dir = bounce[0] & 0x80u;
         d.ctrl_length = (uint16_t)(bounce[6] | ((uint16_t)bounce[7] << 8));
         d.ctrl_done = 0;
@@ -186,6 +288,10 @@ static void consume_dma(uint32_t status, bool discard) {
     }
     e->done = (uint16_t)(e->done + d.dma_len);
     if (ep == 0) d.ctrl_done = (uint16_t)(d.ctrl_done + d.dma_len);
+#ifdef HOSTED_ACTIVE
+    if (!ep && e->addr==0x80 && d.ctrl_dir==0x80 && d.ctrl_done<=d.ctrl_length)
+        read_end = d.ctrl_done==d.ctrl_length || d.dma_len<e->mps;
+#endif
     if (e->done == e->total || d.dma_len < e->mps) {
         xfer_complete(e, XFER_RESULT_SUCCESS);
     } else {
@@ -194,6 +300,9 @@ static void consume_dma(uint32_t status, bool discard) {
 }
 
 static void reset_device(void) {
+#ifdef HOSTED_ACTIVE
+    config_ready=false;
+#endif
     for (unsigned ep = 1; ep < 4; ++ep) close_data_endpoint(ep);
     d.ep[0] = (endpoint_t){ .mps = 64 };
     d.ctrl_valid = d.setup_consumed = d.suspended = d.reset_pending = false;
@@ -209,6 +318,9 @@ static void poll_endpoint(unsigned ep, uint32_t cx, uint32_t fifo) {
 
     if (e->phase == WAIT_CX_END) {
         if ((cx & CX_END) != 0) {
+#ifdef HOSTED_ACTIVE
+            completion(timed_out(time_now(),e->since,2) ? 0xb1 : 0xb0);
+#endif
             USB(CX_STATUS) = cx & ~CX_END; /* FOTG210-family W0C candidate */
             d.ctrl_valid = false;
             xfer_complete(e, XFER_RESULT_SUCCESS);
@@ -265,7 +377,7 @@ static void poll_endpoint(unsigned ep, uint32_t cx, uint32_t fifo) {
         if (n == 0) return;
     }
     if (n > remaining || n > e->mps || n > SLOT_SIZE) {
-        fail(); /* do not copy past the caller's buffer or reuse the FIFO */
+        fail_code(0xa9); /* do not copy past the caller's buffer or reuse the FIFO */
         return;
     }
     e->packet = n;
@@ -281,7 +393,7 @@ bool dcd_m1_poll(void) {
     const uint32_t status = USB(VDMA_STATUS);
     const uint32_t fifo = USB(FIFO_STATUS);
 #ifdef HOSTED_ACTIVE
-    extern volatile uint32_t gate_report[63];
+    extern volatile uint32_t gate_report[];
     gate_report[59]=bus; gate_report[60]=cx; gate_report[61]=status;
 #endif
     const bool setup = (cx & CX_SETUP) != 0;
@@ -290,20 +402,20 @@ bool dcd_m1_poll(void) {
     if ((bus & BUS_RESET) != 0) d.reset_pending = true;
     if ((status & DMA_ERROR_MASK) != 0) {
         d.dma_error = true;
-        fail();
+        fail_code(0xa5);
     }
     if (d.fatal) return false;
 
     if (d.dma_kind != DMA_NONE) {
         const bool preempt = setup && !d.setup_consumed && d.dma_ep == 0;
         consume_dma(status, d.reset_pending || preempt);
-        if (d.dma_kind != DMA_NONE && timed_out(now, d.dma_since, DMA_TIMEOUT)) fail();
+        if (d.dma_kind != DMA_NONE && timed_out(now, d.dma_since, DMA_TIMEOUT)) fail_code(0xa3);
         /* Schedule at most one DMA action per poll. */
         return !d.fatal;
     }
     if ((status & DMA_DONE_MASK) != 0) {
         d.dma_error = true;
-        fail(); /* stale completion with no software owner */
+        fail_code(0xa4); /* stale completion with no software owner */
         return false;
     }
     if (d.reset_pending) {
@@ -325,9 +437,15 @@ bool dcd_m1_poll(void) {
     if (d.suspended) return true;
 
     if (setup && !d.setup_consumed) {
-        if (d.ep[0].phase == WAIT_CX_END && (cx & CX_END) != 0) {
+        if (d.ep[0].phase == WAIT_CX_END && (cx & CX_END) && !(cx & (CX_FAIL|CX_ABORT))) {
+#ifdef HOSTED_ACTIVE
+            completion(0xb0);
+#endif
             xfer_complete(&d.ep[0], XFER_RESULT_SUCCESS);
         }
+#ifdef HOSTED_ACTIVE
+        else if (d.ep[0].phase!=IDLE) completion(0xb2);
+#endif
         USB(CX_STATUS) = cx & ~(CX_END | CX_FAIL | CX_ABORT);
         d.ep[0] = (endpoint_t){ .mps = 64 };
         d.ctrl_valid = false;
@@ -336,11 +454,27 @@ bool dcd_m1_poll(void) {
         return !d.fatal;
     }
     if ((cx & (CX_FAIL | CX_ABORT)) != 0 && d.ctrl_valid) {
-        fail();
+        fail_code((cx & CX_FAIL) ? 0xa7 : 0xa8);
         return false;
     }
-    if (d.ep[0].phase != IDLE && timed_out(now, d.ep[0].since, CONTROL_TIMEOUT)) {
-        fail();
+#ifdef HOSTED_ACTIVE
+    /* Software retirement only, not evidence of a wire ACK. Re-sample
+     * before retirement; leave racing events for the normal poll path. */
+    if ((cx & CX_END) && d.ep[0].phase==IDLE && !d.ctrl_valid && software_count) {
+        USB(CX_STATUS)=cx & ~CX_END;
+        branch_event(0xbc);
+    }
+    if (d.ep[0].phase==WAIT_CX_END && timed_out(now,d.ep[0].since,50) && !read_blockers(cx)) {
+        if (software_count<255) ++software_count;
+        completion(0xb3);
+        d.ctrl_valid=false;
+        xfer_complete(&d.ep[0],XFER_RESULT_SUCCESS);
+        return !d.fatal;
+    }
+#endif
+    if (d.ep[0].phase != IDLE && timed_out(now, d.ep[0].since, CONTROL_TIMEOUT) &&
+        !(d.ep[0].phase==WAIT_CX_END && (cx&CX_END))) {
+        fail_code(d.ep[0].phase == WAIT_CX_END ? 0xab : 0xa1);
         return false;
     }
     for (unsigned ep = 0; ep < 4 && !d.fatal && d.dma_kind == DMA_NONE; ++ep) {
@@ -362,6 +496,11 @@ bool dcd_init(uint8_t rhport, const tusb_rhport_init_t *rh_init) {
         slot > UINT32_C(0x60000000) - sizeof bounce) return false;
 
     memset(&d, 0, sizeof d);
+#ifdef HOSTED_ACTIVE
+    history=software_count=0;
+    read_end=false;
+    memset(last_setup,0,sizeof last_setup);
+#endif
     d.arm_addr = (uint32_t)slot;
     d.live = true;
     USB(PHY) |= PHY_UNPLUG;
@@ -384,7 +523,21 @@ bool dcd_init(uint8_t rhport, const tusb_rhport_init_t *rh_init) {
                                          BUS_TX_ZLP | BUS_RX_ZLP);
     USB(VDMA_ENABLE) |= 1u;
     reset_device();
+#ifdef HOSTED_ACTIVE
+    extern volatile uint32_t gate_report[];
+    extern int active_owner_ok(void);
+    extern int gate_attached(void);
+    order_cpu_writes();
+    gate_report[100]=USB(MAIN); gate_report[101]=USB(PHY); gate_report[95]|=4;
+    if (!active_owner_ok() || !gate_attached() || (gate_report[100]&0x34u)!=CHIP_EN ||
+        gate_report[101]==UINT32_MAX || !(gate_report[101]&PHY_UNPLUG)) return false;
+#endif
     dcd_connect(0);
+#ifdef HOSTED_ACTIVE
+    order_cpu_writes();
+    gate_report[102]=USB(MAIN); gate_report[103]=USB(PHY); gate_report[95]|=8;
+    if ((gate_report[102]&0x34u)!=CHIP_EN || (gate_report[103]&PHY_UNPLUG)) return false;
+#endif
     return true;
 }
 
@@ -475,6 +628,9 @@ void dcd_edpt_close_all(uint8_t rhport) {
     if (d.dma_kind == DMA_PACKET && d.dma_ep != 0) { fail(); return; }
     for (unsigned ep = 1; ep < 4; ++ep) close_data_endpoint(ep);
     USB(ADDRESS) &= ~AFTER_CONFIG;
+#ifdef HOSTED_ACTIVE
+    config_ready=false;
+#endif
 }
 
 bool dcd_edpt_xfer(uint8_t rhport, uint8_t addr, uint8_t *buffer, uint16_t length,
@@ -495,6 +651,12 @@ bool dcd_edpt_xfer(uint8_t rhport, uint8_t addr, uint8_t *buffer, uint16_t lengt
     e->since = time_now();
     e->phase = WAIT_PACKET;
     if (ep == 0 && addr == ctrl_status_ep()) {
+#ifdef HOSTED_ACTIVE
+        if (last_setup[0]==0 && last_setup[1]==TUSB_REQ_SET_CONFIGURATION && !commit_config()) {
+            fail_code(0xcf);
+            return false;
+        }
+#endif
         e->phase = WAIT_CX_END;
         USB(CX_STATUS) &= ~CX_END;
         USB(CX) |= CX_DONE;
@@ -511,14 +673,22 @@ void dcd_set_address(uint8_t rhport, uint8_t address) {
     /* OEM 2ECF40 writes address first, then 2EDD08(0) triggers CX_DONE.
      * Uses the IP's address latch; validated ACK on the prior address required. */
     USB(ADDRESS) = (USB(ADDRESS) & ~UINT32_C(0x7f)) | address;
+#ifdef HOSTED_ACTIVE
+    extern void branch_event(unsigned);
+    branch_event(0x72);
+#endif
     if (!dcd_edpt_xfer(rhport, 0x80, NULL, 0, false)) fail();
 }
 
 void dcd_edpt0_status_complete(uint8_t rhport, const tusb_control_request_t *request) {
     if (rhport != 0 || !d.live || d.fatal || !request) return;
     if (request->bmRequestType == 0 && request->bRequest == TUSB_REQ_SET_CONFIGURATION) {
+#ifdef HOSTED_ACTIVE
+        branch_event(0xc4); /* observe only: do not replay a stale write */
+#else
         if (request->wValue != 0) USB(ADDRESS) |= AFTER_CONFIG;
         else USB(ADDRESS) &= ~AFTER_CONFIG;
+#endif
     }
 }
 

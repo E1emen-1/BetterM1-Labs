@@ -4,7 +4,9 @@
 #else
 #define BUF 0x415e5000u
 #endif
-#if defined(HOSTED_OWNER) || defined(HOSTED_ACTIVE)
+#ifdef HOSTED_ACTIVE
+#define WORDS 106u
+#elif defined(HOSTED_OWNER)
 #define WORDS 63u
 #elif defined(HOSTED_DIAG)
 #define WORDS 60u
@@ -15,8 +17,13 @@
 extern int __real_d_fat_run(uint32_t *);
 int __wrap_d_fat_run(uint32_t *r) {
     int rc=__real_d_fat_run(r);
-    if (r[33]) for (unsigned i=0;i<WORDS;++i)
-        r[64+i]=((volatile const uint32_t *)BUF)[i];
+    if (r[33]) for (unsigned i=0;i<WORDS;++i) {
+        if (i>=104) { r[53+i-104]=((volatile const uint32_t *)BUF)[i]; continue; }
+        if (i>=77 && i<86) continue; /* v3 normal report: replace settle detail */
+        unsigned j=i<63 ? 64+i : i<77 ? 36+i-63 : i>=95 ? 55+i-95 :
+                   i<88 ? 14+i-86 : i<92 ? 20+i-88 : 50+i-92;
+        r[j]=((volatile const uint32_t *)BUF)[i];
+    }
     if (*(volatile const uint32_t *)0xc146184cu) r[3]=1;
 #ifdef HOSTED_DIAG
     if (r[33] && (r[64+20] || r[64+9])) r[3]=1;
@@ -33,7 +40,7 @@ int __wrap_d_fat_run(uint32_t *r) {
 #define DELAY ((int (*)(uint32_t))0x1967ecu)
 #ifdef HOSTED_ACTIVE
 __attribute__((section(".gate_report")))
-volatile uint32_t gate_report[WORDS]={0x33475355u,LC_RUN_TAG};
+volatile uint32_t gate_report[WORDS]={0x33475355u,LC_RUN_TAG,[63]=0x524b4c43u};
 #else
 volatile uint32_t gate_report[WORDS]={0x31475355u,LC_RUN_TAG};
 #endif
@@ -46,7 +53,12 @@ extern void gate_plug(void), gate_unplug(void);
 __asm__(".text\n.global probe\nprobe:\n mov r1, sp\n ldr r2, =0x415f4000\n"
         " cmp r1,r2\n mvnne r0,#0\n bxne lr\n b gate_run\n"
         ".global gate_plug\ngate_plug:\n push {r0-r3,r12,lr}\n ldr r0,=gate_report\n"
-        " ldr r1,=0xc146184c\n ldr r1,[r1]\n cmp r1,#0\n bne 1f\n"
+         " ldr r1,=0xc146184c\n ldr r1,[r1]\n cmp r1,#0\n bne 1f\n"
+#ifdef HOSTED_ACTIVE
+         " ldr r2,[r0,#24]\n cmp r2,#0\n bne 3f\n"
+         " ldr r2,=0x300b0000\n ldr r2,[r2]\n str r2,[r0,#272]\n"
+         " ldr r2,=0x415ca5b4\n ldr r2,[r2]\n str r2,[r0,#276]\n3:\n"
+#endif
         " ldr r2,[r0,#24]\n add r2,r2,#1\n str r2,[r0,#24]\n mov r2,#1\n str r2,[r0,#56]\n"
         " pop {r0-r3,r12,lr}\n bx lr\n"
         "1: pop {r0-r3,r12,lr}\n push {r4,lr}\n ldr pc,=0xb1c44\n"

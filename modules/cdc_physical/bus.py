@@ -42,6 +42,12 @@ def install(m, case, results, hosted=None):
     requests = [(128,6,256,0,18),(0,5,7,0,0),(128,6,512,0,75),
                 (0,9,1,0,0),(0x21,0x20,0,0,7),(0xa1,0x21,0,0,7),(0x21,0x22,3,0,0)]
     line=struct.pack('<IBBB',115200,0,0,8)
+    idle_test=hosted is not None and hosted.get('idle_test')
+    if idle_test:
+        requests[4:4]=[(0x80,0,0,0,2),(1,11,0,0,0),(0xa1,0x21,0,0,7),(0x21,0x22,0,0,0)]
+    if idle_test and hosted.get('string_test'):
+        requests.insert(10,(128,6,0x302,0x409,255))
+    set_line=8 if idle_test else 4
     u = 0x21000000
     packet = 512 if case=='mbr' else 64
     def read(addr, n):
@@ -56,6 +62,11 @@ def install(m, case, results, hosted=None):
         k = addr-u
         if k == 0x14c and connected:
             polls += 1
+            if idle_test and hosted.get('idle'):
+                hosted['idle']-=1
+                if hosted['idle']==158 and hosted.get('variant')=='late': regs[0x144]=8
+                if hosted['idle']==10 and hosted.get('variant')=='stale': regs[0x144]=8
+                if not hosted['idle']: regs['next']=True
             if polls>600:
                 raise AssertionError((ctrl, desc[:20], sent,len(tx),regs))
             if polls == 1:
@@ -66,7 +77,8 @@ def install(m, case, results, hosted=None):
                 regs[0x144]=1
             elif regs.get(0x144,0)==0 and not regs.get(0x328) and regs.pop('next',False):
                 ctrl+=1
-                if ctrl<len(requests): regs[0x144]=1
+                if ctrl<len(requests):
+                    regs[0x144]=9 if idle_test and ctrl==11 and hosted['variant']=='together' else 1
             if ctrl==len(requests):
                 if len(tx)==len(payload):
                     assert tx==payload and regs[0x104]==135
@@ -90,9 +102,11 @@ def install(m, case, results, hosted=None):
             regs[k]=regs.get(k,0)&~v
             return
         if k==0x100: v &= ~16
+        if k==0x104 and hosted and hosted.get('variant')=='dar_reject': v &= ~128
         if k==0x114: connected=not(v&1)
         if k==0x120 and v&1:
-            if ctrl==5:
+            if idle_test and ctrl in (4,6): desc.clear()
+            if ctrl==set_line+1:
                 assert desc==line
                 desc.clear()
             if ctrl in (0,2):
@@ -103,20 +117,41 @@ def install(m, case, results, hosted=None):
                 desc.clear()
             regs['next']=True
             regs[0x144]=8
+            variant=hosted.get('variant') if hosted else None
+            if ctrl==3 and variant in ('config_gap','all_gap','dar_loss'):
+                assert regs[0x104]==0x87
+                regs[0x144]=0
+            if variant=='all_gap' and ctrl<10: regs[0x144]=0
+            if variant=='dar_loss' and ctrl==10: regs[0x104]&=~128
+            if variant=='no_read_end' and requests[ctrl][0]&128:
+                regs[0x144]=0
+            if (variant=='addr_timeout' and ctrl==1) or (variant=='config_timeout' and ctrl==3):
+                regs[0x144]=0
+                regs['next']=False
+                hosted['idle']=200
+            if idle_test and ctrl==len(requests)-2:
+                if ctrl==10:
+                    assert len(desc)==36 and desc[2:].decode('utf-16le')=='BetterM1 CDC Echo',desc
+                    desc.clear()
+                regs[0x144]=0
+                regs['next']=False
+                hosted['idle']=1 if variant in ('resync','together') else 160
+                if variant=='cx_fail': regs[0x144]=16
+                if variant=='cx_abort': regs[0x144]=32
             v &= ~1
         if k in (0x300,0x308,0x310,0x318) and v&1:
             slot=regs[k+4]
             count=(v>>8)&0x1ffff
             assert slot%32==0 and 0x415e4000<=slot<=0x415f1fe0-512 and count<=packet
             if k==0x300 and not v&2 and count==7:
-                assert ctrl==4
+                assert ctrl==set_line
                 m.cpu.mem_write(slot,line)
                 regs[0x144]=0
             elif k==0x300 and not v&2:
                 assert count==8
                 m.cpu.mem_write(slot,struct.pack('<BBHHH',*requests[ctrl]))
-                regs[0x144]=4 if ctrl==4 else 0
-                if ctrl==4: regs[0x120]=7<<24
+                regs[0x144]=4 if ctrl==set_line else 0
+                if ctrl==set_line: regs[0x120]=7<<24
             elif k==0x300:
                 desc.extend(m.read_bytes(slot,count))
                 regs[0x144]=2
