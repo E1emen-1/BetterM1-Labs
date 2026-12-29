@@ -24,6 +24,9 @@ static int heartbeat(unsigned index) {
     }
     return 0;
 }
+#ifdef HOSTED_ACTIVE
+#include "active.h"
+#else
 static void snapshot(unsigned offset) {
     volatile uint32_t *r=gate_report+offset;
     r[0]=TICK; r[1]=MODE; r[2]=REG(0x22810050u); r[3]=REG(0x22810054u);
@@ -62,4 +65,5 @@ static void observe_host(uint32_t p,uint32_t u) {
     if (gate_report[50]==gate_report[42] || gate_report[41]!=0x13 ||
         gate_report[49]!=0x13 || gate_report[57]!=0x13) gate_report[12]=10;
 }
+#endif
 #endif

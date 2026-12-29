@@ -66,14 +66,23 @@ def validate_elf(blob):
     return tuple((va, filesz, memsz) for va, filesz, memsz, _ in segments)
 
 
-def build(args):
+def build(args, *, active_tag=None):
     gcc = shutil.which(args.cc)
     if gcc is None:
         raise ValueError(f"compiler not found: {args.cc}")
     tiny = args.sdk.resolve() / "third_party" / "tinyusb" / "src"
     yl = args.yiloader.resolve() / "module"
     sources = [APP / name for name in ("entry.c", "descriptors.c", "runtime.c")]
-    sources += [APP.parent / name for name in ("board/board.c", "dcd/dcd_m1.c")]
+    board = APP.parent / 'board/board.c'
+    link_flags = []
+    if active_tag is not None:
+        if (args.oneshot or args.gated or getattr(args, 'hosted_model', False) or
+                not 0 < active_tag <= 0xffffffff):
+            raise ValueError('hosted active requires an exclusive profile and a nonzero u32 tag')
+        board = APP.parents[1] / 'usb_hosted/active_board.c'
+        sources.append(APP.parents[1] / 'usb_gate/gate.c')
+        link_flags.append('-Wl,--defsym,HOSTED_ACTIVE=1')
+    sources += [board, APP.parent / 'dcd/dcd_m1.c']
     sources += [tiny / name for name in (
         "tusb.c", "common/tusb_fifo.c", "device/usbd.c", "class/cdc/cdc_device.c"
     )]
@@ -91,6 +100,11 @@ def build(args):
         f"-DCDC_PHYSICAL_VID={args.vid}", f"-DCDC_PHYSICAL_PID={args.pid}",
         f"-DCDC_PHYSICAL_RUN_MS={args.run_ms}u",
     ]
+    if active_tag is not None:
+        flags += ['-DCDC_GATE=1', '-DHOSTED_DIAG', '-DHOSTED_ACTIVE',
+                  '-DM1_DCD_EXPERIMENTAL_ALIAS=1', f'-DLC_RUN_TAG={active_tag}u',
+                  '-I', str(args.sdk.resolve()/'core/include'),
+                  '-I', str(args.sdk.resolve()/'bsp/usb/board/include')]
     if args.oneshot:
         flags += ['-DM1_F2_ONESHOT=1', '-DM1_DCD_EXPERIMENTAL_ALIAS=1']
     if getattr(args,'hosted_model',False):
@@ -116,7 +130,7 @@ def build(args):
         elf = work / "TEST.ELF"
         map_path = work / "TEST.map"
         subprocess.run([
-            gcc, *cpu, "-nostdlib", "-static", "-T", str(APP / "module.ld"),
+            gcc, *cpu, "-nostdlib", "-static", *link_flags, "-T", str(APP / "module.ld"),
             "-Wl,--gc-sections,--build-id=none,--strip-all,--no-undefined",
             "-Xlinker", "-Map", "-Xlinker", str(map_path),
             *map(str, objects), "-lgcc", "-o", str(elf),

@@ -1,6 +1,10 @@
 #include "module_abi.h"
+#ifdef HOSTED_ACTIVE
+#define BUF 0x415ee000u
+#else
 #define BUF 0x415e5000u
-#ifdef HOSTED_OWNER
+#endif
+#if defined(HOSTED_OWNER) || defined(HOSTED_ACTIVE)
 #define WORDS 63u
 #elif defined(HOSTED_DIAG)
 #define WORDS 60u
@@ -27,7 +31,12 @@ int __wrap_d_fat_run(uint32_t *r) {
 #define UNPLUG 0xb1cc8u
 #define OLD 0xe92d4010u
 #define DELAY ((int (*)(uint32_t))0x1967ecu)
+#ifdef HOSTED_ACTIVE
+__attribute__((section(".gate_report")))
+volatile uint32_t gate_report[WORDS]={0x33475355u,LC_RUN_TAG};
+#else
 volatile uint32_t gate_report[WORDS]={0x31475355u,LC_RUN_TAG};
+#endif
 static volatile unsigned entered;
 #ifdef HOSTED_DIAG
 #include "../usb_hosted/diagnostic.h"
@@ -63,15 +72,17 @@ int gate_attached(void) { return gate_report[14] && !gate_report[7] && !MODE; }
 #endif
 int32_t gate_run(const struct yl_api *api, uintptr_t sp) {
     if (api->version!=YL_ABI || api->size!=sizeof *api || entered++ ||
-#ifndef CDC_GATE
+#if !defined(CDC_GATE) || defined(HOSTED_ACTIVE)
         (uintptr_t)gate_report!=BUF ||
 #endif
         (m1_cpu_read_cpsr()&255u)!=0x13u) return -1;
     gate_report[2]=sp;
     gate_report[3]=MODE;
 #ifdef HOSTED_DIAG
+#ifndef HOSTED_ACTIVE
     gate_report[16]=0x31444855u;
     gate_report[17]=TICK;
+#endif
     if (MODE || !heartbeat(0)) { gate_report[12]=5; return 0x454c4601; }
 #endif
     uint32_t p=branch(PLUG,(uintptr_t)gate_plug), u=branch(UNPLUG,(uintptr_t)gate_unplug);

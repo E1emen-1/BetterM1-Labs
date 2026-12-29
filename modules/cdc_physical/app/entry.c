@@ -10,6 +10,13 @@
 
 static uint8_t pending[512];
 static uint32_t next, end;
+#ifdef HOSTED_ACTIVE
+#include "bsp/m1_usb_session.h"
+extern volatile uint32_t gate_report[63];
+extern int active_owner_ok(void);
+#define G gate_report
+#define TICK (*(volatile uint32_t *)0x415ca5b4u)
+#endif
 
 static void reset_pending(void)
 {
@@ -20,6 +27,10 @@ void tud_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr)
 {
     (void)rhport;
     (void)in_isr; /* The physical DCD emits events only from the poll context. */
+#ifdef HOSTED_ACTIVE
+    if (eventid == DCD_EVENT_BUS_RESET) ++G[53];
+    if (eventid == DCD_EVENT_SETUP_RECEIVED) ++G[54];
+#endif
     if (eventid == DCD_EVENT_BUS_RESET || eventid == DCD_EVENT_UNPLUGGED)
         reset_pending();
 }
@@ -46,8 +57,17 @@ static void echo_step(void)
     if (next == end) {
         next = 0;
         end = tud_cdc_read(pending, sizeof pending);
+#ifdef HOSTED_ACTIVE
+        G[57]+=end;
+#endif
     }
-    if (next != end) next += tud_cdc_write(pending + next, end - next);
+    if (next != end) {
+        uint32_t n=tud_cdc_write(pending + next, end - next);
+        next+=n;
+#ifdef HOSTED_ACTIVE
+        G[58]+=n;
+#endif
+    }
     /* Retry even on an idle step: a previous flush may have found IN busy. */
     (void)tud_cdc_write_flush();
 }
@@ -61,12 +81,58 @@ int32_t module_entry(const struct yl_api *api)
     extern int32_t gate_run(const struct yl_api *, uintptr_t);
     uintptr_t sp;
     __asm__ volatile("mov %0,sp":"=r"(sp));
-    if (sp<0x415f2000u || sp>0x415f4000u || (sp&7u) || gate_run(api,sp)!=0) return -1;
+    if (sp<0x415f2000u || sp>0x415f4000u || (sp&7u)) return -1;
+#ifdef HOSTED_ACTIVE
+    return gate_run(api,sp);
+#else
+    if (gate_run(api,sp)!=0) return -1;
+#endif
 #else
     (void)api;
     if (!board_prepare()) return -1;
 #endif
 
+#ifdef HOSTED_ACTIVE
+}
+int active_echo(void) {
+    int rc=-2;
+    G[50]=M1_USB_INIT;
+    if (!active_owner_ok() || !board_clock_ok()) goto lost;
+    if (G[7] || G[6]!=1 || !G[14]) return -8;
+    const tusb_rhport_init_t usb={TUSB_ROLE_DEVICE,TUSB_SPEED_HIGH};
+    reset_pending();
+    if (tusb_init(0,&usb)) {
+        uint32_t start=tusb_time_millis_api();
+        G[22]=TICK; G[50]=M1_USB_POLL;
+        rc=0;
+        for (;;) {
+            uint32_t elapsed=tusb_time_millis_api()-start;
+            enum m1_usb_session_action a=m1_usb_session_next(
+                active_owner_ok() && board_clock_ok(), G[6]==1 && !G[7] && G[14],
+                TICK-G[22],elapsed,30000u,CDC_PHYSICAL_RUN_MS,480000u-G[52]);
+            if (a==M1_USB_ISOLATE) goto lost;
+            if (a!=M1_USB_SERVICE) { if (a==M1_USB_EXHAUSTED) rc=-6; break; }
+            ++G[52];
+            if (!dcd_m1_poll()) { rc=-3; break; }
+            tud_task_ext(0,false);
+            if (tud_mounted()) G[55]=1;
+            if (tud_cdc_connected()) G[56]=1;
+            echo_step();
+            if (!(G[52]&7u)) {
+                if (((int (*)(uint32_t))0x1967ecu)(1)) { rc=-5; break; }
+                ++G[18];
+            }
+        }
+    }
+    G[50]=M1_USB_STOP;
+    if (!active_owner_ok() || !board_clock_ok()) goto lost;
+    if (!dcd_m1_quiesce()) { G[62]=M1_USB_STOP_FAILED; return -7; }
+    if (tud_inited() && !tusb_deinit(0) && !rc) rc=-4;
+    return rc;
+lost:
+    G[62]=M1_USB_LOST_ACCESS;
+    return -9;
+#else
     const tusb_rhport_init_t usb = {TUSB_ROLE_DEVICE, TUSB_SPEED_HIGH};
     int32_t rc = -2;
     reset_pending();
@@ -105,4 +171,5 @@ int32_t module_entry(const struct yl_api *api)
     if (tud_inited() && !tusb_deinit(0) && rc == 0) rc = -4;
     board_finish();
     return rc;
+#endif
 }

@@ -23,8 +23,10 @@ SECTIONS {
 
     /* Explicit AT ensures VMA == LMA even though the virtual addresses are
      * separated by the cached/uncached alias displacement. */
-    __rw_start = ALIGN(__rx_end, 0x1000) + __ram_alias;
+    __rw_start = DEFINED(HOSTED_ACTIVE) ? 0x415ee000 : ALIGN(__rx_end, 0x1000) + __ram_alias;
     .data __rw_start : AT(__rw_start) {
+        KEEP(*(.gate_report))
+        __report_end = .;
         *(.data .data.*)
     } :rw
     .bss (NOLOAD) : AT(ADDR(.bss)) {
@@ -39,5 +41,7 @@ SECTIONS {
 }
 
 ASSERT(module_entry == __slot_base, "module_entry moved from the slot base")
+ASSERT(DEFINED(HOSTED_ACTIVE) ? (gate_report == __rw_start && __report_end == __rw_start + 252) : 1,
+       "HOSTED-03 requires a 63-word report at RW base")
 ASSERT(__rw_start - __ram_alias >= __rx_end, "RX and RW overlap via alias")
 ASSERT(__rw_end <= __guard_start, "image reaches the protected guard/stack")

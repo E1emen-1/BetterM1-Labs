@@ -280,6 +280,10 @@ bool dcd_m1_poll(void) {
     const uint32_t cx = USB(CX_STATUS);
     const uint32_t status = USB(VDMA_STATUS);
     const uint32_t fifo = USB(FIFO_STATUS);
+#ifdef HOSTED_ACTIVE
+    extern volatile uint32_t gate_report[63];
+    gate_report[59]=bus; gate_report[60]=cx; gate_report[61]=status;
+#endif
     const bool setup = (cx & CX_SETUP) != 0;
 
     if (!setup) d.setup_consumed = false;
