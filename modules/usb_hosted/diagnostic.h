@@ -32,6 +32,9 @@ static void snapshot(unsigned offset) {
     r[7]=m1_cpu_read_cpsr()&255u;
     if (r[1]) gate_report[20]=r[1];
 }
+#ifdef HOSTED_OWNER
+#include "owner.h"
+#else
 static void observe_host(uint32_t p,uint32_t u) {
     snapshot(34);
     for(unsigned i=0;i<2000u && !gate_report[6];i++) {
@@ -59,3 +62,4 @@ static void observe_host(uint32_t p,uint32_t u) {
     if (gate_report[50]==gate_report[42] || gate_report[41]!=0x13 ||
         gate_report[49]!=0x13 || gate_report[57]!=0x13) gate_report[12]=10;
 }
+#endif

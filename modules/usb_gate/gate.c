@@ -1,6 +1,8 @@
 #include "module_abi.h"
 #define BUF 0x415e5000u
-#ifdef HOSTED_DIAG
+#ifdef HOSTED_OWNER
+#define WORDS 63u
+#elif defined(HOSTED_DIAG)
 #define WORDS 60u
 #else
 #define WORDS 20u
