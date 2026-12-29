@@ -6,7 +6,7 @@
 
 ### 协作基线 · HOSTED-10
 
-三个仓库并列检出，Python 构建脚本直接取相邻源码，不读取 CMake pin。使用 [SDK fd16c90](https://github.com/XiaoyiM1-reverse/BetterM1-SDK/tree/fd16c903a209ce1c17e3fbb27b5d981e58acb452) 和 [YILoader 143a60f](https://github.com/XiaoyiM1-reverse/YILoader/tree/143a60f)。在 Labs 根目录安装 `python -m pip install -r requirements-model.txt pyserial`，确保 ARM GNU 工具链在 PATH。`python -B modules/usb_hosted/active.py pair` 仅构建和运行模型，不访问实机。每次新建随机批次，不要混用文件。PC 工具离线回归：`python -B -m unittest discover -s tools/usb_log`。
+三个仓库并列检出，Python 构建脚本直接取相邻源码，不读取 CMake pin。使用 [SDK fd16c90](https://github.com/XiaoyiM1-reverse/BetterM1-SDK/tree/fd16c903a209ce1c17e3fbb27b5d981e58acb452) 和 [YILoader 9197838](https://github.com/XiaoyiM1-reverse/YILoader/tree/91978385fbda29054fbf68c6c1a7df0015e77ef7)。在 Labs 根目录安装 `python -m pip install -r requirements-model.txt pyserial`，确保 ARM GNU 工具链在 PATH。`python -B modules/usb_hosted/active.py pair` 仅构建和运行模型，不访问实机。每次新建随机批次，不要混用文件。PC 工具离线回归：`python -B -m unittest discover -s tools/usb_log`。
 
 两次 Windows 测试均完成 16 项递减长度与重开后 1025 B 复测，单轮每方向 6978 B 与抓包逐字节相符。两次均未取得卡端报告；第二次 PnP 在场 78.685 秒，用户观察疑似黑屏。不能将空闲基线的正常退出计入活动测试，也未证实休眠或控制器故障。下一项优先记录停止前运行状态、主机背压和释放结果。回显模式勿混发文本日志。抓包、JSONL、设备标识及原始报告仅本地留存。
 
