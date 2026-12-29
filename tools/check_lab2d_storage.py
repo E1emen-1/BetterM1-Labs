@@ -11,7 +11,7 @@ from arm_model import Emu, STACK, STOP, UC_ARM_REG_CPSR, UC_HOOK_CODE
 from check_lab2c_rtos import BASE, SYS, HOST, SYS_INITIAL, RCA, TRAMPOLINE, OEM, SECTORS
 
 
-def run(body, symbols, case='normal', *, read_sector=None, capacity=SECTORS, fat=False, first=None):
+def run(body, symbols, case='normal', *, read_sector=None, capacity=SECTORS, fat=False, first=None, setup=None):
     m = Emu()
     for address in (BASE, BASE+0x40000000):
         m.load(address, body)
@@ -170,8 +170,12 @@ def run(body, symbols, case='normal', *, read_sector=None, capacity=SECTORS, fat
     for address in (*OEM,TRAMPOLINE):
         m.load(address,bytes(4))
         m.cpu.hook_add(UC_HOOK_CODE,hook,begin=address,end=address)
+    if setup is not None:
+        setup(m, lambda: not locked and not dispatch and gate == SYS_INITIAL)
     m.r[13],m.r[14]=STACK-0x20,STOP
     m.cpu.emu_start(symbols['task'],STOP,count=100000000)
+    if setup is not None and not stopped and hasattr(m, 'terminal_check'):
+        m.terminal_check()
     assert stopped and not returns and not status and gate==SYS_INITIAL
     for window in windows:
         if window:
