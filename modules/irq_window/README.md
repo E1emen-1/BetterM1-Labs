@@ -8,7 +8,7 @@ python -B modules/irq_window/window.py --all     # 另做三档离线模拟
 python -B modules/irq_window/window.py decode <本次MANIFEST.json> <本次LCDFAT.BIN>
 ```
 
-只将 `out/irq-window/<批次>/baseline/baseline.zip` 视为首次上机候选，内有同批 M1PLUS.BIN 与 TEST.ELF；另存对应 MANIFEST.json。其余目录只用于模拟，不生成 PLUS 包。每次构建随机 tag，勿混用；同套重跑前应移走旧 LCDFAT.BIN。MODEL-ONLY.bin 是模拟输出而非硬件证据。异常、重启或缺报告时停止，不据此归因 WDT，不升级到屏蔽档。
+首次上机候选 `out/irq-window/<批次>/baseline/baseline.zip` 内有同批 M1PLUS.BIN 与 TEST.ELF；另存对应 MANIFEST.json。默认及 `--all` 不打包屏蔽档。基线实机通过后，`--package-fiq` 可单独生成 `fiq/fiq.zip`（仅屏蔽 FIQ，目标 100 µs，预期 13→53→13）。FIQ 通过后，`--package-irq` 单独生成 `irq/irq.zip`（仅屏蔽 IRQ，目标 100 µs，预期 13→93→13）。两个单独屏蔽档均通过后，`--package-both` 单独生成 `all/all.zip`（联合屏蔽，目标 100 µs，预期 13→D3→13）。完成依据是新报告而非提示音。每次构建随机 tag，勿混用；同套重跑前应移走旧 LCDFAT.BIN。MODEL-ONLY.bin 是模拟输出而非硬件证据。异常、重启或缺报告时停止，不据此归因 WDT，不升级到下一档。
 
 沿用 wdt_runtime 的配对构建流程、cdc_physical 的链接脚本、加载器及 pair.regress。宿主走 SD PIO、只读 FAT32、ELF CRC 和别名同步；释放存储窗口后进入 guest。仅接受 ARM SVC、I/F 均开、入口 SP=0x415F4000。baseline 不写 CPSR；irq/fiq/all 用 SDK save 增加 0x80/0x40/0xC0，所有窗内出口统一 restore 原 I/F，并核对 CPSR 低字节。窗口无 OEM 调用、无外设写，不喂狗。返回后才由宿主保存报告。
 

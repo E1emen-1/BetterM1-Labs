@@ -134,7 +134,7 @@ def simulate(pair, out, body, symbols, test, meta):
         pair.run = original
 
 
-def build(pair, root, profile):
+def build(pair, root, profile, *, package=None):
     lab, sdk, yl = pair.lab, pair.SDK, pair.YL
     tag = secrets.randbits(32) or 1
     _, kind = PROFILES[profile]
@@ -174,9 +174,9 @@ def build(pair, root, profile):
                 test_sha256=hashlib.sha256(test).hexdigest(), crc=zlib.crc32(test), size=len(test))
     meta['tests'] = simulate(pair, out, body, symbols, test, meta)
     (out/'MANIFEST.json').write_text(json.dumps(meta, indent=2), encoding='utf8')
-    if not kind:
+    if not kind or (profile in ('irq', 'fiq', 'all') and package == profile):
         (out/'M1PLUS.BIN').write_bytes(body)
-        with zipfile.ZipFile(out/'baseline.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(out/f'{profile}.zip', 'w', zipfile.ZIP_DEFLATED) as z:
             for name in ('M1PLUS.BIN', 'TEST.ELF'):
                 z.write(out/name, name)
     print(out, meta['simulation'], flush=True)
@@ -189,15 +189,20 @@ def main():
     if not __debug__:
         raise SystemExit('enable assertions')
     p = argparse.ArgumentParser()
-    p.add_argument('--all', action='store_true', help='also simulate the three masked guests')
+    group = p.add_mutually_exclusive_group()
+    group.add_argument('--all', action='store_true', help='also simulate the three masked guests')
+    group.add_argument('--package-fiq', dest='package', action='store_const', const='fiq', help='after baseline: package FIQ 100 us candidate')
+    group.add_argument('--package-irq', dest='package', action='store_const', const='irq', help='after FIQ: package IRQ 100 us candidate')
+    group.add_argument('--package-both', dest='package', action='store_const', const='all', help='after both single masks: package IRQ+FIQ 100 us candidate')
     args = p.parse_args()
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(CDC))
     import pair
     root = pair.ROOT/'out/irq-window'/secrets.token_hex(4)
     root.mkdir(parents=True)
-    for profile in (PROFILES if args.all else ['baseline']):
-        build(pair, root, profile)
+    profiles = PROFILES if args.all else [args.package or 'baseline']
+    for profile in profiles:
+        build(pair, root, profile, package=args.package)
 
 
 if __name__ == '__main__':
