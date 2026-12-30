@@ -8,7 +8,7 @@ SDK = HERE.parents[2] / 'BetterM1-SDK'
 OUT = HERE / 'out'
 
 
-def build():
+def build(online=False):
     OUT.mkdir(exist_ok=True)
     usb = SDK / 'bsp/usb'
     board = usb / 'board/physical'
@@ -26,6 +26,13 @@ def build():
            usb/'fotg210/src/dcd_fotg210.c', phy/'m1_cdc.c', phy/'descriptors.c', trace/'src/trace.c',
            log/'src/log.c', log/'src/elog_port.c', elog/'src/elog.c', elog/'src/elog_utils.c',
            log/'tests/nano_traps.c']
+    if online:
+        yl = SDK.parent/'YILoader'
+        wire = yl/'transport/online'
+        frame = yl/'monitor/transport'
+        inc = [HERE, wire, frame, *inc]
+        src = src[:3] + [HERE.parent/'online02/receiver.c', wire/'stream.c',
+                         frame/'yl_frame.c', yl/'loader/online/yl_online.c'] + src[5:12]
     src += [tiny/name for name in ('tusb.c','common/tusb_fifo.c','device/usbd.c','class/cdc/cdc_device.c')]
     env = dict(os.environ, TMP=str(OUT), TEMP=str(OUT), TMPDIR=str(OUT))
     subprocess.run([os.getenv('ARM_GCC','arm-none-eabi-gcc'), '-mcpu=arm926ej-s', '-marm',
