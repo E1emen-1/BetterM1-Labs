@@ -2,7 +2,13 @@
 #include "module_abi.h"
 #include "bsp/m1_usb_session.h"
 #include "m1_cdc.h"
+#ifdef YL_TELEMETRY
+#include "telemetry.h"
+#define usb_echo_reset telemetry_reset
+#define usb_echo_step telemetry_step
+#else
 #include "usb_echo.h"
+#endif
 #include "../../modules/cdc_physical/board/board.h"
 
 #ifndef CDC_PHYSICAL_RUN_MS
