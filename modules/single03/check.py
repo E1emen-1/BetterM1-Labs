@@ -72,7 +72,7 @@ def boot(case):
     assert calls == ['cache'] + expected[case]
 
 
-def foreground():
+def foreground(client_check=None):
     cpu = machine()
     rx,tx = bytearray(),bytearray()
     seq = 0
@@ -112,6 +112,8 @@ def foreground():
         raise AssertionError('missing response')
 
     call(cpu,sy['demo_init'],123,0)
+    if client_check:
+        return client_check(rx, tx, lambda now: call(cpu,sy['debug_service'],now))
     assert request(0x20) == b'YL02'
     data = bytes(range(256))*32
     begin = pack('<BI',0,len(data))+sha256(data).digest()

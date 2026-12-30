@@ -14,3 +14,7 @@ add_library(virtual02 SHARED peer.c "${yl}/transport/online/stream.c"
 target_include_directories(virtual02 PRIVATE "${yl}/transport/online" "${yl}/loader/online")
 target_link_libraries(virtual02 PRIVATE BetterM1::DevFS betterm1_virtual_sd)
 set_target_properties(virtual02 PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+option(VIRTUAL_SINGLE03 "Use Alpha 3 single-slot staging" OFF)
+if(VIRTUAL_SINGLE03)
+  target_compile_definitions(virtual02 PRIVATE YL_SINGLE_SLOT=1 YL_RAM_MAX=8192)
+endif()
